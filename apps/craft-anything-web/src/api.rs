@@ -1,8 +1,19 @@
-//! Browser-side authenticated client for Web Edition capability discovery.
+//! Authenticated API client for the Web Edition backend.
+use serde::Deserialize;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
-pub async fn fetch_capabilities(base_url: &str, token: &str) -> Result<String, String> {
+#[derive(Debug, Clone, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub revision: u64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+async fn request_json(base_url: &str, token: &str, route: &str, method: &str, body: Option<String>) -> Result<serde_json::Value, String> {
     if token.trim().is_empty() {
         return Err("Enter the API bearer token in Settings before connecting.".to_string());
     }
@@ -20,49 +31,82 @@ pub async fn fetch_capabilities(base_url: &str, token: &str) -> Result<String, S
         .map_err(|error| format!("Could not set authorization header: {error:?}"))?;
     headers.append("accept", "application/json")
         .map_err(|error| format!("Could not set Accept header: {error:?}"))?;
+    if body.is_some() {
+        headers.append("content-type", "application/json")
+            .map_err(|error| format!("Could not set Content-Type header: {error:?}"))?;
+    }
 
     let init = web_sys::RequestInit::new();
-    init.set_method("GET");
+    init.set_method(method);
     init.set_headers(&headers);
-    let request = web_sys::Request::new_with_str_and_init(&format!("{base}/api/v1/capabilities"), &init)
-        .map_err(|error| format!("Could not construct capability request: {error:?}"))?;
+    if let Some(body) = body {
+        init.set_body(&wasm_bindgen::JsValue::from_str(&body));
+    }
+    let request = web_sys::Request::new_with_str_and_init(&format!("{base}{route}"), &init)
+        .map_err(|error| format!("Could not construct API request: {error:?}"))?;
 
     let window = web_sys::window().ok_or_else(|| "Browser window is unavailable".to_string())?;
-    let value = JsFuture::from(window.fetch_with_request(&request))
-        .await
-        .map_err(|error| format!("Capability request failed: {error:?}"))?;
+    let value = JsFuture::from(window.fetch_with_request(&request)).await
+        .map_err(|error| format!("API request failed: {error:?}"))?;
     let response = value.dyn_into::<web_sys::Response>()
-        .map_err(|_| "Capability endpoint returned an invalid response object".to_string())?;
-    if !response.ok() {
-        return Err(match response.status() {
-            401 => "HTTP 401: token is missing or invalid.".to_string(),
-            403 => "HTTP 403: frontend origin is not permitted by backend CORS.".to_string(),
-            status => format!("Capability endpoint returned HTTP {status}"),
-        });
-    }
+        .map_err(|_| "API returned an invalid response object".to_string())?;
 
     let body = JsFuture::from(response.json()
-        .map_err(|error| format!("Could not read capability JSON: {error:?}"))?)
-        .await
-        .map_err(|error| format!("Capability response JSON failed: {error:?}"))?;
+        .map_err(|error| format!("Could not read API JSON: {error:?}"))?).await
+        .map_err(|error| format!("API response JSON failed: {error:?}"))?;
     let serialized = js_sys::JSON::stringify(&body)
-        .map_err(|error| format!("Could not serialize capability response: {error:?}"))?
-        .as_string().ok_or_else(|| "Capability response was not a JSON string".to_string())?;
+        .map_err(|error| format!("Could not serialize API response: {error:?}"))?
+        .as_string().ok_or_else(|| "API response was not a JSON string".to_string())?;
     let parsed: serde_json::Value = serde_json::from_str(&serialized)
-        .map_err(|error| format!("Malformed capability JSON: {error}"))?;
-    let capabilities = parsed.get("data")
-        .and_then(|data| data.get("capabilities"))
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Response is missing data.capabilities array".to_string())?;
-    if parsed.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err("Capability response did not declare ok=true".to_string());
+        .map_err(|error| format!("Malformed API JSON: {error}"))?;
+
+    if !response.ok() || parsed.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        let code = parsed.pointer("/error/code").and_then(serde_json::Value::as_str).unwrap_or("HTTP_ERROR");
+        let message = parsed.pointer("/error/message").and_then(serde_json::Value::as_str)
+            .map(str::to_string).unwrap_or_else(|| format!("API returned HTTP {}", response.status()));
+        return Err(format!("{code}: {message}"));
     }
-    if capabilities.iter().any(|item| {
-        item.get("id").and_then(serde_json::Value::as_str).is_none()
-            || item.get("mode").and_then(serde_json::Value::as_str).is_none()
-            || item.get("status").and_then(serde_json::Value::as_str).is_none()
-    }) {
-        return Err("Capability entry is missing required id, mode, or status fields".to_string());
+    Ok(parsed.get("data").cloned().unwrap_or(serde_json::Value::Null))
+}
+
+pub async fn fetch_capabilities(base: &str, token: &str) -> Result<String, String> {
+    let data = request_json(base, token, "/api/v1/capabilities", "GET", None).await?;
+    let capabilities = data.get("capabilities").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "Response is missing capabilities array".to_string())?;
+    if data.get("version").and_then(serde_json::Value::as_str).is_none()
+        || capabilities.iter().any(|item| {
+            item.get("id").and_then(serde_json::Value::as_str).is_none()
+                || item.get("mode").and_then(serde_json::Value::as_str).is_none()
+                || item.get("status").and_then(serde_json::Value::as_str).is_none()
+        }) {
+        return Err("Capability response has invalid required fields".to_string());
     }
-    Ok(serialized)
+    serde_json::to_string(&data).map_err(|error| format!("Could not serialize capabilities: {error}"))
+}
+
+pub async fn fetch_projects(base: &str, token: &str) -> Result<Vec<Project>, String> {
+    let data = request_json(base, token, "/api/v1/projects", "GET", None).await?;
+    serde_json::from_value(data.get("projects").cloned().unwrap_or(serde_json::Value::Null))
+        .map_err(|error| format!("Invalid project list payload: {error}"))
+}
+
+pub async fn create_project(base: &str, token: &str, name: &str, description: &str) -> Result<Project, String> {
+    let body = serde_json::json!({ "name": name, "description": description }).to_string();
+    let data = request_json(base, token, "/api/v1/projects", "POST", Some(body)).await?;
+    serde_json::from_value(data.get("project").cloned().unwrap_or(serde_json::Value::Null))
+        .map_err(|error| format!("Invalid created project payload: {error}"))
+}
+
+pub async fn delete_project(base: &str, token: &str, id: &str) -> Result<(), String> {
+    if !valid_project_id(id) {
+        return Err("Project ID format is invalid.".to_string());
+    }
+    request_json(base, token, &format!("/api/v1/projects/{id}"), "DELETE", None).await?;
+    Ok(())
+}
+
+fn valid_project_id(id: &str) -> bool {
+    id.strip_prefix("prj_").is_some_and(|hex| {
+        hex.len() == 24 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
