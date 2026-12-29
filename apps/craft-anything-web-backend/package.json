@@ -1,0 +1,12 @@
+{
+  "name": "craft-anything-web-backend",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Dependency-free local API for Craft Anything Web Edition",
+  "scripts": {
+    "test": "node --test test/api.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
