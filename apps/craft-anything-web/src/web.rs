@@ -54,6 +54,7 @@ pub fn start() {
                         editing_project_id: None,
                         editing_project_name: String::new(),
                         editing_project_description: String::new(),
+                        pending_delete_project_id: None,
                     }))
                 }),
             )
@@ -142,17 +143,19 @@ impl Page {
         match self {
             Self::Home => "Browser-first workspace. Local analysis runs in this page; host-bound features connect through a secured backend.",
             Self::Analyze => "Choose a file or drop it into the analysis view. Current local triage runs in the browser.",
-            Self::Projects => "Project persistence and synchronized project sessions require the project API. This module is not connected yet.",
+            Self::Projects => "Create, list, edit and delete project metadata through the authenticated backend API.",
             Self::Build => "Build and rebuild operations require an isolated backend worker and explicit approval. No build is executed by this placeholder.",
             Self::Check => "Validation jobs and external tool checks require backend workers. No check is reported as passed until a real handler returns its result.",
             Self::Agent => "AI provider credentials and tool execution belong on the secured backend. No provider is connected in this shell.",
-            Self::Settings => "Browser and backend capability settings will appear here. Provider secrets must never be stored in the browser.",
+            Self::Settings => "Configure the local backend connection. The bearer token is kept only in this page session.",
         }
     }
 
     fn availability(self) -> &'static str {
         match self {
             Self::Analyze => "AVAILABLE — browser-local file triage",
+            Self::Projects => "IMPLEMENTED — authenticated backend API required",
+            Self::Settings => "IMPLEMENTED — session-only backend connection settings",
             Self::Home => "FOUNDATION — navigation shell",
             _ => "NOT CONNECTED — backend/API implementation required",
         }
@@ -171,6 +174,7 @@ struct Shell {
     editing_project_id: Option<String>,
     editing_project_name: String,
     editing_project_description: String,
+    pending_delete_project_id: Option<String>,
 }
 
 impl eframe::App for Shell {
@@ -302,7 +306,8 @@ impl eframe::App for Shell {
                             }
                         }
                         render_projects(ui, &self.projects_status, &self.api_base, &self.api_token, ctx.clone(),
-                            &mut self.editing_project_id, &mut self.editing_project_name, &mut self.editing_project_description);
+                            &mut self.editing_project_id, &mut self.editing_project_name, &mut self.editing_project_description,
+                            &mut self.pending_delete_project_id);
                     } else {
                         ui.add_space(8.0);
                         ui.label("This screen is intentionally marked unavailable until its real API handler and verification tests are implemented.");
@@ -321,7 +326,7 @@ fn render_backend_status(ui: &mut egui::Ui, status: &BackendStatus) {
     match status.lock() {
         Ok(state) => match state.as_ref() {
             None => {
-                ui.label("Checking /api/v1/capabilities…");
+                ui.label("Not connected — open Settings to connect to the backend.");
             }
             Some(Ok(json)) => {
                 ui.label(egui::RichText::new("Connected — capability response validated").color(egui::Color32::from_rgb(0x3f, 0xb2, 0x7f)));
@@ -349,7 +354,8 @@ fn load_projects(base: String, token: String, state: ProjectsStatus, ctx: egui::
 }
 
 fn render_projects(ui: &mut egui::Ui, state: &ProjectsStatus, base: &str, token: &str, ctx: egui::Context,
-    editing_id: &mut Option<String>, editing_name: &mut String, editing_description: &mut String) {
+    editing_id: &mut Option<String>, editing_name: &mut String, editing_description: &mut String,
+    pending_delete_id: &mut Option<String>) {
     ui.separator();
     ui.heading("Saved projects");
     let snapshot = match state.lock() {
@@ -382,25 +388,37 @@ fn render_projects(ui: &mut egui::Ui, state: &ProjectsStatus, base: &str, token:
                             *editing_description = project.description.clone();
                         }
                         if ui.button("Delete").clicked() {
-                            if editing_id.as_deref() == Some(project.id.as_str()) {
-                                *editing_id = None;
-                            }
-                            let base = base.to_string();
-                            let token = token.to_string();
-                            let state = state.clone();
-                            let ctx = ctx.clone();
-                            let id = project.id.clone();
-                            wasm_bindgen_futures::spawn_local(async move {
-                                let result = crate::api::delete_project(&base, &token, &id).await;
-                                let listing = match result {
-                                    Ok(()) => crate::api::fetch_projects(&base, &token).await,
-                                    Err(error) => Err(error),
-                                };
-                                if let Ok(mut slot) = state.lock() { *slot = Some(listing); }
-                                ctx.request_repaint();
-                            });
+                            *pending_delete_id = Some(project.id.clone());
                         }
                     });
+                    if pending_delete_id.as_deref() == Some(project.id.as_str()) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Delete this project permanently?");
+                            if ui.button("Confirm delete").clicked() {
+                                if editing_id.as_deref() == Some(project.id.as_str()) {
+                                    *editing_id = None;
+                                }
+                                *pending_delete_id = None;
+                                let base = base.to_string();
+                                let token = token.to_string();
+                                let state = state.clone();
+                                let ctx = ctx.clone();
+                                let id = project.id.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    let result = crate::api::delete_project(&base, &token, &id).await;
+                                    let listing = match result {
+                                        Ok(()) => crate::api::fetch_projects(&base, &token).await,
+                                        Err(error) => Err(error),
+                                    };
+                                    if let Ok(mut slot) = state.lock() { *slot = Some(listing); }
+                                    ctx.request_repaint();
+                                });
+                            }
+                            if ui.button("Cancel").clicked() {
+                                *pending_delete_id = None;
+                            }
+                        });
+                    }
                     if !project.description.is_empty() {
                         ui.label(&project.description);
                     }
