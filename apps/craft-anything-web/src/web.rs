@@ -1,4 +1,4 @@
-//! The browser shell: the eframe web runner and the file picker.
+//! The browser shell: eframe web runner, local file picker, and web-edition navigation.
 
 use crate::viewer::{Inbox, Viewer};
 use wasm_bindgen::JsCast as _;
@@ -18,8 +18,7 @@ pub fn start() {
             return;
         };
         let mut options = eframe::WebOptions::default();
-        // `?webgl`: force the WebGL2 backend (troubleshooting, and headless browsers whose WebGPU
-        // adapter request returns nothing).
+        // `?webgl`: force the WebGL2 backend instead of WebGPU.
         if query().contains("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
         {
@@ -37,7 +36,7 @@ pub fn start() {
                     let inbox = Inbox::default();
                     let open = open_picker(inbox.clone(), cc.egui_ctx.clone());
                     let read_drop = read_dropped(inbox.clone(), cc.egui_ctx.clone());
-                    Ok(Box::new(Shell { viewer: Viewer::new(inbox, open, read_drop) }))
+                    Ok(Box::new(Shell { viewer: Viewer::new(inbox, open, read_drop), page: Page::Home }))
                 }),
             )
             .await;
@@ -87,12 +86,109 @@ fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Analyze,
+    Projects,
+    Build,
+    Check,
+    Agent,
+    Settings,
+}
+
+impl Page {
+    const ALL: [(Self, &'static str); 7] = [
+        (Self::Home, "Home"),
+        (Self::Analyze, "Analyze"),
+        (Self::Projects, "Projects"),
+        (Self::Build, "Build"),
+        (Self::Check, "Check"),
+        (Self::Agent, "AI Agent"),
+        (Self::Settings, "Settings"),
+    ];
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Home => "Craft Anything Web Edition",
+            Self::Analyze => "Local file analysis",
+            Self::Projects => "Projects",
+            Self::Build => "Build",
+            Self::Check => "Check & validation",
+            Self::Agent => "AI Agent",
+            Self::Settings => "Settings",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Home => "Browser-first workspace. Local analysis runs in this page; host-bound features will be connected through a secured backend.",
+            Self::Analyze => "Choose a file or drop it into the analysis view. Current local triage runs in the browser.",
+            Self::Projects => "Project persistence and synchronized project sessions require the project API. This module is not connected yet.",
+            Self::Build => "Build and rebuild operations require an isolated backend worker and explicit approval. No build is executed by this placeholder.",
+            Self::Check => "Validation jobs and external tool checks require backend workers. No check is reported as passed until a real handler returns its result.",
+            Self::Agent => "AI provider credentials and tool execution belong on the secured backend. No provider is connected in this shell.",
+            Self::Settings => "Browser and backend capability settings will appear here. Provider secrets must never be stored in the browser.",
+        }
+    }
+
+    fn availability(self) -> &'static str {
+        match self {
+            Self::Analyze => "AVAILABLE — browser-local file triage",
+            Self::Home => "FOUNDATION — navigation shell",
+            _ => "NOT CONNECTED — backend/API implementation required",
+        }
+    }
+}
+
 struct Shell {
     viewer: Viewer,
+    page: Page,
 }
 
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.viewer.ui(ui);
+        let ctx = ui.ctx().clone();
+        egui::TopBottomPanel::top("web_edition_navigation").show(&ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("CRAFT ANYTHING").strong().size(15.0));
+                ui.separator();
+                for (page, label) in Page::ALL {
+                    if ui.selectable_label(self.page == page, label).clicked() {
+                        self.page = page;
+                    }
+                }
+            });
+        });
+
+        if self.page == Page::Analyze {
+            self.viewer.ui(ui);
+            return;
+        }
+
+        egui::CentralPanel::default().show(&ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(28.0);
+                ui.heading(self.page.heading());
+                ui.add_space(8.0);
+                ui.label(self.page.description());
+                ui.add_space(16.0);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(self.page.availability()).strong());
+                    if self.page == Page::Home {
+                        ui.add_space(8.0);
+                        ui.label("Start with Analyze to run the currently implemented browser-local feature.");
+                        if ui.button("Open local analysis").clicked() {
+                            self.page = Page::Analyze;
+                        }
+                    } else {
+                        ui.add_space(8.0);
+                        ui.label("This screen is intentionally marked unavailable until its real API handler and verification tests are implemented.");
+                    }
+                });
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("No placeholder action executes a system operation or claims a successful result.").small().weak());
+            });
+        });
     }
 }
