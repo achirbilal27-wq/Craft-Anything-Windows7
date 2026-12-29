@@ -1,0 +1,33 @@
+name: Web backend tests
+
+on:
+  pull_request:
+    paths:
+      - "apps/craft-anything-web-backend/**"
+      - ".github/workflows/web-backend.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/craft-anything-web-backend/**"
+      - ".github/workflows/web-backend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/craft-anything-web-backend
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run isolated API tests
+        run: npm test
