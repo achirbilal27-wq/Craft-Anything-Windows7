@@ -149,6 +149,15 @@ test("project CRUD validates fields, IDs and optimistic revisions", async () => 
   assert.equal(invalid.status, 422);
   assert.equal(invalid.body.error.code, "VALIDATION_ERROR");
 
+  for (const body of ["null", "[]", "\"not-an-object\""]) {
+    const invalidShape = await request("/api/v1/projects", {
+      method: "POST",
+      body,
+    });
+    assert.equal(invalidShape.status, 422);
+    assert.equal(invalidShape.body.error.code, "VALIDATION_ERROR");
+  }
+
   const created = await request("/api/v1/projects", {
     method: "POST",
     body: JSON.stringify({ name: "API smoke project", description: "test record" }),
@@ -172,6 +181,13 @@ test("project CRUD validates fields, IDs and optimistic revisions", async () => 
   });
   assert.equal(conflict.status, 409);
   assert.equal(conflict.body.error.code, "REVISION_CONFLICT");
+
+  const invalidShape = await request(`/api/v1/projects/${project.id}`, {
+    method: "PATCH",
+    body: "null",
+  });
+  assert.equal(invalidShape.status, 422);
+  assert.equal(invalidShape.body.error.code, "VALIDATION_ERROR");
 
   const updated = await request(`/api/v1/projects/${project.id}`, {
     method: "PATCH",

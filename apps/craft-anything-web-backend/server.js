@@ -181,7 +181,8 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/v1/projects" && req.method === "POST") {
       const body = await readBody(req);
-      if (!validName(body.name) || !validDescription(body.description)) {
+      if (!body || typeof body !== "object" || Array.isArray(body)
+        || !validName(body.name) || !validDescription(body.description)) {
         return json(res, 422, failure(requestId, "VALIDATION_ERROR", "name is required (1–80 chars); description must be at most 2000 chars"));
       }
       const project = await mutateStore(next => {
@@ -211,6 +212,9 @@ const server = http.createServer(async (req, res) => {
 
       if (req.method === "PATCH") {
         const body = await readBody(req);
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw apiError(422, "VALIDATION_ERROR", "Project update body must be a JSON object");
+        }
         const project = await mutateStore(next => {
           const current = next.projects.find(item => item.id === id);
           if (!current) throw apiError(404, "PROJECT_NOT_FOUND", "Project not found");
