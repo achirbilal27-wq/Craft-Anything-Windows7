@@ -51,6 +51,9 @@ pub fn start() {
                         projects_status: Arc::new(Mutex::new(None)),
                         project_name: String::new(),
                         project_description: String::new(),
+                        editing_project_id: None,
+                        editing_project_name: String::new(),
+                        editing_project_description: String::new(),
                     }))
                 }),
             )
@@ -165,6 +168,9 @@ struct Shell {
     projects_status: ProjectsStatus,
     project_name: String,
     project_description: String,
+    editing_project_id: Option<String>,
+    editing_project_name: String,
+    editing_project_description: String,
 }
 
 impl eframe::App for Shell {
@@ -261,7 +267,42 @@ impl eframe::App for Shell {
                                 self.project_description.clear();
                             }
                         }
-                        render_projects(ui, &self.projects_status, &self.api_base, &self.api_token, ctx.clone());
+                        if let Some(edit_id) = self.editing_project_id.clone() {
+                            ui.separator();
+                            ui.heading("Edit selected project");
+                            ui.label(format!("Project ID: {edit_id}"));
+                            ui.label("Name");
+                            ui.add(egui::TextEdit::singleline(&mut self.editing_project_name).desired_width(f32::INFINITY));
+                            ui.label("Description");
+                            ui.add(egui::TextEdit::singleline(&mut self.editing_project_description).desired_width(f32::INFINITY));
+                            if ui.button("Save project changes").clicked() {
+                                let id = edit_id;
+                                let name = self.editing_project_name.trim().to_string();
+                                let description = self.editing_project_description.trim().to_string();
+                                let base = self.api_base.clone();
+                                let token = self.api_token.clone();
+                                let state = self.projects_status.clone();
+                                let repaint = ctx.clone();
+                                let current = self.projects_status.lock().ok().and_then(|guard| guard.clone()).and_then(Result::ok)
+                                    .and_then(|list| list.into_iter().find(|project| project.id == id));
+                                if let Some(project) = current {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let result = crate::api::update_project(&base, &token, &id, project.revision, &name, &description).await;
+                                        let listing = match result {
+                                            Ok(_updated) => crate::api::fetch_projects(&base, &token).await,
+                                            Err(error) => Err(error),
+                                        };
+                                        if let Ok(mut slot) = state.lock() { *slot = Some(listing); }
+                                        repaint.request_repaint();
+                                    });
+                                    self.editing_project_id = None;
+                                } else if let Ok(mut slot) = self.projects_status.lock() {
+                                    *slot = Some(Err("The selected project is not in the current loaded list; refresh first.".to_string()));
+                                }
+                            }
+                        }
+                        render_projects(ui, &self.projects_status, &self.api_base, &self.api_token, ctx.clone(),
+                            &mut self.editing_project_id, &mut self.editing_project_name, &mut self.editing_project_description);
                     } else {
                         ui.add_space(8.0);
                         ui.label("This screen is intentionally marked unavailable until its real API handler and verification tests are implemented.");
@@ -307,7 +348,8 @@ fn load_projects(base: String, token: String, state: ProjectsStatus, ctx: egui::
     });
 }
 
-fn render_projects(ui: &mut egui::Ui, state: &ProjectsStatus, base: &str, token: &str, ctx: egui::Context) {
+fn render_projects(ui: &mut egui::Ui, state: &ProjectsStatus, base: &str, token: &str, ctx: egui::Context,
+    editing_id: &mut Option<String>, editing_name: &mut String, editing_description: &mut String) {
     ui.separator();
     ui.heading("Saved projects");
     let snapshot = match state.lock() {
@@ -334,7 +376,15 @@ fn render_projects(ui: &mut egui::Ui, state: &ProjectsStatus, base: &str, token:
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(&project.name).strong());
                         ui.label(format!("revision {}", project.revision));
+                        if ui.button("Edit").clicked() {
+                            *editing_id = Some(project.id.clone());
+                            *editing_name = project.name.clone();
+                            *editing_description = project.description.clone();
+                        }
                         if ui.button("Delete").clicked() {
+                            if editing_id.as_deref() == Some(project.id.as_str()) {
+                                *editing_id = None;
+                            }
                             let base = base.to_string();
                             let token = token.to_string();
                             let state = state.clone();
