@@ -194,16 +194,16 @@ mod tests {
 
     #[test]
     fn wasm_modules_get_validated_and_rendered_as_wat() {
-        let report = look("empty.wasm", b"\\0asm\\x01\\0\\0\\0");
+        let report = look("empty.wasm", b"\0asm\x01\0\0\0");
         assert!(report.summary.contains("Valid WebAssembly module"));
         assert!(report.facts.iter().any(|(key, value)| key == "Validation" && value == "Valid"));
-        assert!(report.details.contains("\\"wat\\""));
+        assert!(report.details.contains("\"wat\""));
         assert!(report.details.contains("(module"));
     }
 
     #[test]
     fn malformed_wasm_is_reported_without_claiming_validity() {
-        let report = look("broken.wasm", b"\\0asm\\xff\\0\\0\\0");
+        let report = look("broken.wasm", b"\0asm\xff\0\0\0");
         assert!(report.summary.contains("did not pass validation"));
         assert!(report.facts.iter().any(|(key, value)| key == "Validation" && value == "Invalid"));
         assert!(!report.details.is_empty());
