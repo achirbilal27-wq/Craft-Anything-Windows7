@@ -298,3 +298,65 @@ fn render_backend_status(ui: &mut egui::Ui, status: &BackendStatus) {
         }
     }
 }
+
+fn load_projects(base: String, token: String, state: ProjectsStatus, ctx: egui::Context) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = crate::api::fetch_projects(&base, &token).await;
+        if let Ok(mut slot) = state.lock() { *slot = Some(result); }
+        ctx.request_repaint();
+    });
+}
+
+fn render_projects(ui: &mut egui::Ui, state: &ProjectsStatus, base: &str, token: &str, ctx: egui::Context) {
+    ui.separator();
+    ui.heading("Saved projects");
+    let snapshot = match state.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => {
+            ui.label("Project state lock failed.");
+            return;
+        }
+    };
+    match snapshot {
+        None => {
+            ui.label("Projects have not been loaded yet. Use Load / refresh projects.");
+        }
+        Some(Err(error)) => {
+            ui.label(egui::RichText::new(format!("Project API error: {error}")).color(egui::Color32::from_rgb(0xe0, 0xa2, 0x3a)));
+        }
+        Some(Ok(projects)) if projects.is_empty() => {
+            ui.label("No saved projects yet.");
+        }
+        Some(Ok(projects)) => {
+            ui.label(format!("{} project(s)", projects.len()));
+            for project in projects {
+                ui.group(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(&project.name).strong());
+                        ui.label(format!("revision {}", project.revision));
+                        if ui.button("Delete").clicked() {
+                            let base = base.to_string();
+                            let token = token.to_string();
+                            let state = state.clone();
+                            let ctx = ctx.clone();
+                            let id = project.id.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let result = crate::api::delete_project(&base, &token, &id).await;
+                                let listing = match result {
+                                    Ok(()) => crate::api::fetch_projects(&base, &token).await,
+                                    Err(error) => Err(error),
+                                };
+                                if let Ok(mut slot) = state.lock() { *slot = Some(listing); }
+                                ctx.request_repaint();
+                            });
+                        }
+                    });
+                    if !project.description.is_empty() {
+                        ui.label(&project.description);
+                    }
+                    ui.label(egui::RichText::new(format!("ID: {} | created: {} | updated: {}", project.id, project.created_at, project.updated_at)).small().weak());
+                });
+            }
+        }
+    }
+}
