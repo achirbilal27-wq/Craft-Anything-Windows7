@@ -52,10 +52,12 @@ Serve the Trunk frontend at `http://127.0.0.1:8771` and configure `CRAFT_ANYTHIN
 
 For remote deployments, use HTTPS and a proper identity provider/session system; this bearer-token scheme is intended as a local development foundation, not multi-user production authentication.
 
-## Smoke tests
+## Tests
 
-With the server running and `CRAFT_ANYTHING_API_TOKEN` set, run:
+No server or third-party packages are required for the test suite. From this directory, run:
 
 ```sh
-node --test test/api.test.js
+npm test
 ```
+
+The test harness starts an isolated backend with a temporary data directory and random token, then checks authentication, exact-origin CORS, payload limits, capability discovery, project CRUD, invalid IDs, and revision conflicts. It stops the server and removes its temporary data after the run.

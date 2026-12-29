@@ -64,8 +64,13 @@ async function loadStore() {
 async function saveStore(store) {
   const tempPath = STORE_PATH + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
   const serialized = JSON.stringify(store, null, 2);
-  await fs.writeFile(tempPath, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-  await fs.rename(tempPath, STORE_PATH);
+  try {
+    await fs.writeFile(tempPath, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await fs.rename(tempPath, STORE_PATH);
+  } catch (error) {
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 function readBody(req) {
@@ -76,7 +81,7 @@ function readBody(req) {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
         reject(Object.assign(new Error("Request body exceeds 64 KiB limit"), { status: 413 }));
-        req.destroy();
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);

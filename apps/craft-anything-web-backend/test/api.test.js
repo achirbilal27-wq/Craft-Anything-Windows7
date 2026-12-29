@@ -122,6 +122,16 @@ test("enforces exact CORS origin and handles preflight", async () => {
   assert.equal(preflight.headers.get("access-control-allow-origin"), allowedOrigin);
 });
 
+test("rejects oversized JSON bodies without dropping the HTTP connection", async () => {
+  const oversized = await request("/api/v1/projects", {
+    method: "POST",
+    body: JSON.stringify({ name: "x".repeat(70 * 1024) }),
+  });
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.body.ok, false);
+  assert.equal(oversized.body.error.code, "BAD_REQUEST");
+});
+
 test("capabilities report only implemented and unavailable handlers", async () => {
   const { status, body } = await request("/api/v1/capabilities");
   assert.equal(status, 200);
