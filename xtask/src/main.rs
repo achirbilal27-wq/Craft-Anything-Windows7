@@ -187,7 +187,12 @@ fn layers(root: &Path) -> bool {
             eprintln!("layers: cannot read {dir}/");
             return false;
         };
-        manifests.extend(entries.flatten().map(|e| (dir == "apps", e.path().join("Cargo.toml"))));
+        manifests.extend(
+            entries
+                .flatten()
+                .map(|e| (dir == "apps", e.path().join("Cargo.toml")))
+                .filter(|(_, manifest)| manifest.is_file()),
+        );
     }
     for (is_app, manifest) in manifests {
         let (name, deps) = manifest_deps(&manifest);

@@ -29,6 +29,70 @@ pub fn look(file_name: &str, bytes: &[u8]) -> Look {
     let sample = bytes.get(..bytes.len().min(4 * 1024 * 1024)).unwrap_or_default();
     facts.push(("Entropy (first 4 MB)".to_string(), format!("{:.2} bits per byte", entropy(sample))));
     let kind = sniff_kind(bytes, file_name);
+    if kind == "wasm"
+        && let Ok(report) = craft_anything_formats::wasm::inspect(bytes)
+    {
+        let valid = report.validation.valid;
+        facts.push(("Validation".to_string(), if valid { "Valid".to_string() } else { "Invalid".to_string() }));
+        facts.push(("WebAssembly version".to_string(), report.version.to_string()));
+        facts.push(("Types".to_string(), report.types.to_string()));
+        facts.push(("Imports".to_string(), report.imports.len().to_string()));
+        facts.push(("Exports".to_string(), report.exports.len().to_string()));
+        facts.push(("Defined functions".to_string(), report.functions.len().to_string()));
+        facts.push(("Memories".to_string(), report.memories.len().to_string()));
+        if let Some(name) = &report.module_name {
+            facts.push(("Module name".to_string(), name.clone()));
+        }
+        if !report.exports.is_empty() {
+            let names = report.exports.iter().take(16).map(|item| item.name.as_str()).collect::<Vec<_>>().join(", ");
+            facts.push(("Export names".to_string(), names));
+        }
+
+        let mut limitations = Vec::new();
+        if let Some(error) = &report.validation.error {
+            limitations.push(format!("WebAssembly validation failed: {error}"));
+        }
+        if let Some(error) = &report.parse_error {
+            limitations.push(format!("Some module metadata could not be read: {error}"));
+        }
+        if report.truncated {
+            limitations.push("The parser reached a metadata retention limit; some entries are omitted.".to_string());
+        }
+
+        let wat = if valid {
+            craft_anything_formats::wasm::to_wat(bytes, 128 * 1024).ok()
+        } else {
+            None
+        };
+        let wat_truncated = wat.as_ref().is_some_and(|(_, truncated)| *truncated);
+        let wat_text = wat.map(|(text, _)| text);
+        if wat_truncated {
+            limitations.push("The WAT text view was capped at 128 KiB.".to_string());
+        }
+        let summary = if valid {
+            format!(
+                "Valid WebAssembly module with {} defined functions, {} imports and {} exports.",
+                report.functions.len(),
+                report.imports.len(),
+                report.exports.len()
+            )
+        } else {
+            "WebAssembly magic detected, but the module did not pass validation.".to_string()
+        };
+        let details = serde_json::to_string_pretty(&serde_json::json!({
+            "report": report,
+            "wat": wat_text,
+            "wat_truncated": wat_truncated
+        })).unwrap_or_default();
+        return Look {
+            file_name: file_name.to_string(),
+            summary,
+            confidence: Confidence::Observed,
+            facts,
+            limitations,
+            details,
+        };
+    }
     if let Ok(bin) = parse_binary(bytes) {
         let report = native::triage(&bin, bytes, file_name);
         let field = |k: &str| report.result.get(k).and_then(Value::as_str).map(str::to_string);
@@ -126,6 +190,23 @@ mod tests {
     fn signatures() {
         assert!(look("a.png", b"\x89PNG\r\n\x1a\n").summary.contains("image"));
         assert!(look("m.wasm", b"\0asm\x01\0\0\0").summary.contains("WebAssembly"));
+    }
+
+    #[test]
+    fn wasm_modules_get_validated_and_rendered_as_wat() {
+        let report = look("empty.wasm", b"\0asm\x01\0\0\0");
+        assert!(report.summary.contains("Valid WebAssembly module"));
+        assert!(report.facts.iter().any(|(key, value)| key == "Validation" && value == "Valid"));
+        assert!(report.details.contains("\"wat\""));
+        assert!(report.details.contains("(module"));
+    }
+
+    #[test]
+    fn malformed_wasm_is_reported_without_claiming_validity() {
+        let report = look("broken.wasm", b"\0asm\xff\0\0\0");
+        assert!(report.summary.contains("did not pass validation"));
+        assert!(report.facts.iter().any(|(key, value)| key == "Validation" && value == "Invalid"));
+        assert!(!report.details.is_empty());
     }
 
     #[test]
