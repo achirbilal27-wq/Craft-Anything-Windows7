@@ -76,17 +76,21 @@ async function saveStore(store) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on("data", chunk => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        reject(Object.assign(new Error("Request body exceeds 64 KiB limit"), { status: 413 }));
+        tooLarge = true;
         chunks.length = 0;
+        reject(Object.assign(new Error("Request body exceeds 64 KiB limit"), { status: 413 }));
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (tooLarge) return;
       try {
         const text = Buffer.concat(chunks).toString("utf8");
         resolve(text ? JSON.parse(text) : {});
@@ -213,7 +217,8 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     const status = Number.isInteger(err && err.status) ? err.status : 500;
     if (status >= 500) console.error("Request failed", requestId, err && err.message);
-    return json(res, status, failure(requestId, status === 500 ? "INTERNAL_ERROR" : "BAD_REQUEST",
+    const code = status === 500 ? "INTERNAL_ERROR" : status === 413 ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST";
+    return json(res, status, failure(requestId, code,
       status === 500 ? "The server could not complete the request" : err.message));
   }
 });

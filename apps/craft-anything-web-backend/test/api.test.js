@@ -129,7 +129,7 @@ test("rejects oversized JSON bodies without dropping the HTTP connection", async
   });
   assert.equal(oversized.status, 413);
   assert.equal(oversized.body.ok, false);
-  assert.equal(oversized.body.error.code, "BAD_REQUEST");
+  assert.equal(oversized.body.error.code, "PAYLOAD_TOO_LARGE");
 });
 
 test("capabilities report only implemented and unavailable handlers", async () => {
