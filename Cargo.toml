@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+# The Node-only browser backend is not a Cargo workspace package.
 exclude = ["apps/craft-anything-web-backend"]
 
 [workspace.package]
