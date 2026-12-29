@@ -110,10 +110,26 @@ function validDescription(value) {
 }
 
 let store = null;
-let writeQueue = Promise.resolve();
-function persist() {
-  writeQueue = writeQueue.then(() => saveStore(store));
-  return writeQueue;
+let mutationQueue = Promise.resolve();
+
+function mutateStore(mutator) {
+  const operation = mutationQueue.then(async () => {
+    const next = {
+      version: store.version,
+      projects: store.projects.map(project => ({ ...project })),
+    };
+    const result = mutator(next);
+    await saveStore(next);
+    store = next;
+    return result;
+  });
+  // Keep the queue usable after a failed transaction; the failed caller still receives its error.
+  mutationQueue = operation.catch(() => {});
+  return operation;
+}
+
+function apiError(status, code, message) {
+  return Object.assign(new Error(message), { status, code });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -168,47 +184,57 @@ const server = http.createServer(async (req, res) => {
       if (!validName(body.name) || !validDescription(body.description)) {
         return json(res, 422, failure(requestId, "VALIDATION_ERROR", "name is required (1–80 chars); description must be at most 2000 chars"));
       }
-      const timestamp = now();
-      const project = {
-        id: "prj_" + crypto.randomBytes(12).toString("hex"),
-        name: body.name.trim(),
-        description: (body.description || "").trim(),
-        revision: 1,
-        created_at: timestamp,
-        updated_at: timestamp,
-      };
-      store.projects.push(project);
-      await persist();
+      const project = await mutateStore(next => {
+        const timestamp = now();
+        const created = {
+          id: "prj_" + crypto.randomBytes(12).toString("hex"),
+          name: body.name.trim(),
+          description: (body.description || "").trim(),
+          revision: 1,
+          created_at: timestamp,
+          updated_at: timestamp,
+        };
+        next.projects.push(created);
+        return created;
+      });
       return json(res, 201, envelope(requestId, { project }));
     }
 
     if (segments[2] === "projects" && segments.length === 4 && ID_RE.test(segments[3])) {
       const id = segments[3];
-      const index = store.projects.findIndex(project => project.id === id);
-      if (index < 0) return json(res, 404, failure(requestId, "PROJECT_NOT_FOUND", "Project not found"));
 
-      if (req.method === "GET") return json(res, 200, envelope(requestId, { project: store.projects[index] }));
+      if (req.method === "GET") {
+        const project = store.projects.find(item => item.id === id);
+        if (!project) return json(res, 404, failure(requestId, "PROJECT_NOT_FOUND", "Project not found"));
+        return json(res, 200, envelope(requestId, { project }));
+      }
 
       if (req.method === "PATCH") {
         const body = await readBody(req);
-        const current = store.projects[index];
-        if (!Number.isInteger(body.revision) || body.revision !== current.revision) {
-          return json(res, 409, failure(requestId, "REVISION_CONFLICT", "Project revision mismatch; reload before editing"));
-        }
-        if ((body.name !== undefined && !validName(body.name)) || !validDescription(body.description)) {
-          return json(res, 422, failure(requestId, "VALIDATION_ERROR", "Invalid name or description"));
-        }
-        if (body.name !== undefined) current.name = body.name.trim();
-        if (body.description !== undefined) current.description = body.description.trim();
-        current.revision += 1;
-        current.updated_at = now();
-        await persist();
-        return json(res, 200, envelope(requestId, { project: current }));
+        const project = await mutateStore(next => {
+          const current = next.projects.find(item => item.id === id);
+          if (!current) throw apiError(404, "PROJECT_NOT_FOUND", "Project not found");
+          if (!Number.isInteger(body.revision) || body.revision !== current.revision) {
+            throw apiError(409, "REVISION_CONFLICT", "Project revision mismatch; reload before editing");
+          }
+          if ((body.name !== undefined && !validName(body.name)) || !validDescription(body.description)) {
+            throw apiError(422, "VALIDATION_ERROR", "Invalid name or description");
+          }
+          if (body.name !== undefined) current.name = body.name.trim();
+          if (body.description !== undefined) current.description = body.description.trim();
+          current.revision += 1;
+          current.updated_at = now();
+          return current;
+        });
+        return json(res, 200, envelope(requestId, { project }));
       }
 
       if (req.method === "DELETE") {
-        store.projects.splice(index, 1);
-        await persist();
+        await mutateStore(next => {
+          const index = next.projects.findIndex(item => item.id === id);
+          if (index < 0) throw apiError(404, "PROJECT_NOT_FOUND", "Project not found");
+          next.projects.splice(index, 1);
+        });
         return json(res, 200, envelope(requestId, { deleted: true, id }));
       }
     }
@@ -217,7 +243,9 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     const status = Number.isInteger(err && err.status) ? err.status : 500;
     if (status >= 500) console.error("Request failed", requestId, err && err.message);
-    const code = status === 500 ? "INTERNAL_ERROR" : status === 413 ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST";
+    const code = err && typeof err.code === "string"
+      ? err.code
+      : status === 500 ? "INTERNAL_ERROR" : status === 413 ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST";
     return json(res, status, failure(requestId, code,
       status === 500 ? "The server could not complete the request" : err.message));
   }
