@@ -19,6 +19,7 @@ craft-anything-evidence = { workspace = true }
 craft-anything-formats = { workspace = true }
 craft-anything-analysis = { workspace = true }
 egui = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 
