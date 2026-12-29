@@ -8,6 +8,7 @@ const CANVAS_ID: &str = "craft_anything_canvas";
 const LOADING_ID: &str = "craft_anything_loading";
 
 type BackendStatus = Arc<Mutex<Option<Result<String, String>>>>;
+type ProjectsStatus = Arc<Mutex<Option<Result<Vec<crate::api::Project>, String>>>>;
 
 pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
@@ -47,6 +48,9 @@ pub fn start() {
                         backend_status,
                         api_base: "http://127.0.0.1:8787".to_string(),
                         api_token: String::new(),
+                        projects_status: Arc::new(Mutex::new(None)),
+                        project_name: String::new(),
+                        project_description: String::new(),
                     }))
                 }),
             )
@@ -158,6 +162,9 @@ struct Shell {
     backend_status: BackendStatus,
     api_base: String,
     api_token: String,
+    projects_status: ProjectsStatus,
+    project_name: String,
+    project_description: String,
 }
 
 impl eframe::App for Shell {
@@ -212,13 +219,49 @@ impl eframe::App for Shell {
                             let repaint = ctx.clone();
                             wasm_bindgen_futures::spawn_local(async move {
                                 let result = crate::api::fetch_capabilities(&base, &token).await;
-                                if let Ok(mut slot) = status.lock() {
-                                    *slot = Some(result);
-                                }
+                                if let Ok(mut slot) = status.lock() { *slot = Some(result); }
                                 repaint.request_repaint();
                             });
                         }
                         render_backend_status(ui, &self.backend_status);
+                    } else if self.page == Page::Projects {
+                        ui.add_space(8.0);
+                        ui.label("Projects are loaded from the authenticated backend and persist in its project store.");
+                        ui.horizontal(|ui| {
+                            if ui.button("Load / refresh projects").clicked() {
+                                load_projects(self.api_base.clone(), self.api_token.clone(), self.projects_status.clone(), ctx.clone());
+                            }
+                        });
+                        ui.separator();
+                        ui.label("Create project");
+                        ui.label("Name");
+                        ui.add(egui::TextEdit::singleline(&mut self.project_name).desired_width(f32::INFINITY));
+                        ui.label("Description");
+                        ui.add(egui::TextEdit::singleline(&mut self.project_description).desired_width(f32::INFINITY));
+                        if ui.button("Create project").clicked() {
+                            let name = self.project_name.trim().to_string();
+                            let description = self.project_description.trim().to_string();
+                            if name.is_empty() {
+                                if let Ok(mut slot) = self.projects_status.lock() { *slot = Some(Err("Project name cannot be empty.".to_string())); }
+                            } else {
+                                let base = self.api_base.clone();
+                                let token = self.api_token.clone();
+                                let state = self.projects_status.clone();
+                                let repaint = ctx.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    let result = crate::api::create_project(&base, &token, &name, &description).await;
+                                    let listing = match result {
+                                        Ok(_created) => crate::api::fetch_projects(&base, &token).await,
+                                        Err(error) => Err(error),
+                                    };
+                                    if let Ok(mut slot) = state.lock() { *slot = Some(listing); }
+                                    repaint.request_repaint();
+                                });
+                                self.project_name.clear();
+                                self.project_description.clear();
+                            }
+                        }
+                        render_projects(ui, &self.projects_status, &self.api_base, &self.api_token, ctx.clone());
                     } else {
                         ui.add_space(8.0);
                         ui.label("This screen is intentionally marked unavailable until its real API handler and verification tests are implemented.");
