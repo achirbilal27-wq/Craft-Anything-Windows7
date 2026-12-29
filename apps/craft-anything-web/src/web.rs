@@ -41,20 +41,12 @@ pub fn start() {
                     let read_drop = read_dropped(inbox.clone(), cc.egui_ctx.clone());
 
                     let backend_status: BackendStatus = Arc::new(Mutex::new(None));
-                    let status_for_request = backend_status.clone();
-                    let repaint = cc.egui_ctx.clone();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let result = crate::api::fetch_capabilities().await;
-                        if let Ok(mut status) = status_for_request.lock() {
-                            *status = Some(result);
-                        }
-                        repaint.request_repaint();
-                    });
-
                     Ok(Box::new(Shell {
                         viewer: Viewer::new(inbox, open, read_drop),
                         page: Page::Home,
                         backend_status,
+                        api_base: "http://127.0.0.1:8787".to_string(),
+                        api_token: String::new(),
                     }))
                 }),
             )
@@ -164,6 +156,8 @@ struct Shell {
     viewer: Viewer,
     page: Page,
     backend_status: BackendStatus,
+    api_base: String,
+    api_token: String,
 }
 
 impl eframe::App for Shell {
@@ -202,6 +196,28 @@ impl eframe::App for Shell {
                             self.page = Page::Analyze;
                         }
                         ui.add_space(12.0);
+                        render_backend_status(ui, &self.backend_status);
+                    } else if self.page == Page::Settings {
+                        ui.add_space(8.0);
+                        ui.label("Backend API connection (token remains in memory for this page session only):");
+                        ui.label("API base URL");
+                        ui.add(egui::TextEdit::singleline(&mut self.api_base).desired_width(f32::INFINITY));
+                        ui.label("Bearer token");
+                        ui.add(egui::TextEdit::singleline(&mut self.api_token).password(true).desired_width(f32::INFINITY));
+                        ui.add_space(8.0);
+                        if ui.button("Connect / refresh capabilities").clicked() {
+                            let base = self.api_base.clone();
+                            let token = self.api_token.clone();
+                            let status = self.backend_status.clone();
+                            let repaint = ctx.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let result = crate::api::fetch_capabilities(&base, &token).await;
+                                if let Ok(mut slot) = status.lock() {
+                                    *slot = Some(result);
+                                }
+                                repaint.request_repaint();
+                            });
+                        }
                         render_backend_status(ui, &self.backend_status);
                     } else {
                         ui.add_space(8.0);
