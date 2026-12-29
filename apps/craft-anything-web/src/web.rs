@@ -1,10 +1,13 @@
-//! The browser shell: eframe web runner, local file picker, and web-edition navigation.
+//! The browser shell: eframe web runner, local file picker, navigation and backend discovery.
 
 use crate::viewer::{Inbox, Viewer};
+use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsCast as _;
 
 const CANVAS_ID: &str = "craft_anything_canvas";
 const LOADING_ID: &str = "craft_anything_loading";
+
+type BackendStatus = Arc<Mutex<Option<Result<String, String>>>>;
 
 pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
@@ -36,7 +39,23 @@ pub fn start() {
                     let inbox = Inbox::default();
                     let open = open_picker(inbox.clone(), cc.egui_ctx.clone());
                     let read_drop = read_dropped(inbox.clone(), cc.egui_ctx.clone());
-                    Ok(Box::new(Shell { viewer: Viewer::new(inbox, open, read_drop), page: Page::Home }))
+
+                    let backend_status: BackendStatus = Arc::new(Mutex::new(None));
+                    let status_for_request = backend_status.clone();
+                    let repaint = cc.egui_ctx.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let result = crate::api::fetch_capabilities().await;
+                        if let Ok(mut status) = status_for_request.lock() {
+                            *status = Some(result);
+                        }
+                        repaint.request_repaint();
+                    });
+
+                    Ok(Box::new(Shell {
+                        viewer: Viewer::new(inbox, open, read_drop),
+                        page: Page::Home,
+                        backend_status,
+                    }))
                 }),
             )
             .await;
@@ -122,7 +141,7 @@ impl Page {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Home => "Browser-first workspace. Local analysis runs in this page; host-bound features will be connected through a secured backend.",
+            Self::Home => "Browser-first workspace. Local analysis runs in this page; host-bound features connect through a secured backend.",
             Self::Analyze => "Choose a file or drop it into the analysis view. Current local triage runs in the browser.",
             Self::Projects => "Project persistence and synchronized project sessions require the project API. This module is not connected yet.",
             Self::Build => "Build and rebuild operations require an isolated backend worker and explicit approval. No build is executed by this placeholder.",
@@ -144,6 +163,7 @@ impl Page {
 struct Shell {
     viewer: Viewer,
     page: Page,
+    backend_status: BackendStatus,
 }
 
 impl eframe::App for Shell {
@@ -181,6 +201,8 @@ impl eframe::App for Shell {
                         if ui.button("Open local analysis").clicked() {
                             self.page = Page::Analyze;
                         }
+                        ui.add_space(12.0);
+                        render_backend_status(ui, &self.backend_status);
                     } else {
                         ui.add_space(8.0);
                         ui.label("This screen is intentionally marked unavailable until its real API handler and verification tests are implemented.");
@@ -190,5 +212,30 @@ impl eframe::App for Shell {
                 ui.label(egui::RichText::new("No placeholder action executes a system operation or claims a successful result.").small().weak());
             });
         });
+    }
+}
+
+fn render_backend_status(ui: &mut egui::Ui, status: &BackendStatus) {
+    ui.separator();
+    ui.label(egui::RichText::new("Backend capability discovery").strong());
+    match status.lock() {
+        Ok(state) => match state.as_ref() {
+            None => {
+                ui.label("Checking /api/v1/capabilities…");
+            }
+            Some(Ok(json)) => {
+                ui.label(egui::RichText::new("Connected — capability response validated").color(egui::Color32::from_rgb(0x3f, 0xb2, 0x7f)));
+                egui::CollapsingHeader::new("Capability payload").show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(json).monospace().size(12.0)).wrap());
+                });
+            }
+            Some(Err(error)) => {
+                ui.label(egui::RichText::new("Backend not reachable or response invalid").color(egui::Color32::from_rgb(0xe0, 0xa2, 0x3a)));
+                ui.label(error);
+            }
+        },
+        Err(_) => {
+            ui.label("Backend status is unavailable because its state lock failed.");
+        }
     }
 }
