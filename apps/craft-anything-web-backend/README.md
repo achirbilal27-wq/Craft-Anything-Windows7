@@ -44,7 +44,7 @@ All API routes require `Authorization: Bearer <token>`.
 - `PATCH /api/v1/projects/{id}` — includes current `revision` to prevent lost updates
 - `DELETE /api/v1/projects/{id}`
 
-Success and error envelopes follow `docs/web-edition-api-contract.md`. The service limits request bodies to 64 KiB, validates project IDs and fields, uses constant-time bearer token comparison, and persists changes atomically through a temporary file and rename.
+Success and error envelopes follow `docs/web-edition-api-contract.md`. The service limits request bodies to 64 KiB, validates project IDs and fields, uses constant-time bearer token comparison, and persists changes atomically through a temporary file and rename. Project mutations are serialized: revision checks happen inside the transaction, and in-memory state is replaced only after the durable write succeeds.
 
 ## Browser setup
 

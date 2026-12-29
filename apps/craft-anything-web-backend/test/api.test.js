@@ -190,3 +190,29 @@ test("project CRUD validates fields, IDs and optimistic revisions", async () => 
   const missing = await request(`/api/v1/projects/${project.id}`);
   assert.equal(missing.status, 404);
 });
+
+test("serializes concurrent edits so only one matching revision can commit", async () => {
+  const created = await request("/api/v1/projects", {
+    method: "POST",
+    body: JSON.stringify({ name: "Concurrent edit project" }),
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.data.project.id;
+
+  const results = await Promise.all([
+    request(`/api/v1/projects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ revision: 1, name: "First concurrent edit" }),
+    }),
+    request(`/api/v1/projects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ revision: 1, name: "Second concurrent edit" }),
+    }),
+  ]);
+
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  const current = await request(`/api/v1/projects/${id}`);
+  assert.equal(current.status, 200);
+  assert.equal(current.body.data.project.revision, 2);
+  assert.ok(["First concurrent edit", "Second concurrent edit"].includes(current.body.data.project.name));
+});
