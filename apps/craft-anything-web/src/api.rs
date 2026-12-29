@@ -110,3 +110,13 @@ fn valid_project_id(id: &str) -> bool {
         hex.len() == 24 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
+
+pub async fn update_project(base: &str, token: &str, id: &str, revision: u64, name: &str, description: &str) -> Result<Project, String> {
+    if !valid_project_id(id) {
+        return Err("Project ID format is invalid.".to_string());
+    }
+    let body = serde_json::json!({ "revision": revision, "name": name, "description": description }).to_string();
+    let data = request_json(base, token, &format!("/api/v1/projects/{id}"), "PATCH", Some(body)).await?;
+    serde_json::from_value(data.get("project").cloned().unwrap_or(serde_json::Value::Null))
+        .map_err(|error| format!("Invalid updated project payload: {error}"))
+}
